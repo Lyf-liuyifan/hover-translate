@@ -1,0 +1,17 @@
+---
+description: 开发时保留 target/debug 增量缓存；体积过大或打完 release 后再清调试产物
+alwaysApply: true
+---
+
+# 调试产物何时清理
+
+`src-tauri/target/debug` 是增量编译缓存。`tauri dev`、`cargo check`、`cargo build`、`cargo run` 结束后留着它，下次改代码才能增量编译。
+
+只在下面两种情况清理，用 `cargo clean --profile dev`（在 `src-tauri` 执行；shell 找不到 `cargo` 时用 `%USERPROFILE%\.cargo\bin\cargo.exe`）：
+
+1. **`src-tauri/target` 超过 8 GB。** 正常一份 debug 大约几 GB。涨过 8 GB 说明 Cargo 留下了多份历史 hash 目录，清掉 dev profile。
+2. **release 已经打完**（`npm run tauri build` 或 `cargo build --release`），并且这次不再跑调试版。清 dev profile，保留 `target/release`。
+
+清理前如果 `src-tauri/target/debug/hover-translate.exe` 还在运行，先结束这个路径上的进程。源码和 `node_modules` 不动。
+
+用户说要留着调试版时，跳过清理。

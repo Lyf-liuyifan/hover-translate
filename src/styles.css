@@ -1,0 +1,69 @@
+@import "tailwindcss";
+
+:root {
+  font-family: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei",
+    "Noto Sans SC", sans-serif;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  min-height: 100%;
+}
+
+body:not(.overlay-body) {
+  background: #0e0f14;
+  color: #f4f4f7;
+}
+
+.overlay-body,
+.overlay-body #root {
+  background: transparent !important;
+  overflow: hidden;
+}
+
+.overlay-body.overlay-preview,
+.overlay-body.overlay-preview #root {
+  min-height: 100vh;
+  background:
+    radial-gradient(1200px 600px at 20% 0%, #2a3148 0%, transparent 55%),
+    #12141c !important;
+  padding: 48px;
+}
+
+.glass-card {
+  background-color: #161722;
+  background-image: linear-gradient(180deg, #2a2c3c 0%, #161722 100%);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow:
+    0 18px 50px rgba(0, 0, 0, 0.42),
+    inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+.pos-chip {
+  background: rgba(124, 156, 255, 0.16);
+  color: #b9c8ff;
+  border: 1px solid rgba(124, 156, 255, 0.22);
+}
+
+.light-card {
+  background-color: #ffffff;
+  background-image: linear-gradient(180deg, #ffffff 0%, #f4f5fa 100%);
+  border: 1px solid rgba(20, 22, 36, 0.08);
+  box-shadow:
+    0 18px 40px rgba(20, 22, 36, 0.12),
+    inset 0 1px 0 #ffffff;
+}
+
+input[type="password"]::-ms-reveal {
+  display: none;
+}

@@ -1,0 +1,15 @@
+[[permission]]
+identifier = "allow-app-commands"
+description = "Allows overlay and settings commands"
+commands.allow = [
+  "get_settings",
+  "save_settings",
+  "test_connection",
+  "resize_overlay",
+  "set_hovering_overlay",
+  "toggle_pin",
+  "copy_text",
+  "hide_bubble",
+  "clear_cache",
+  "overlay_ready"
+]
