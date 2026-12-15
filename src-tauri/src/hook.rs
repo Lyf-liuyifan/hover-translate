@@ -7,15 +7,19 @@ use std::time::{Duration, Instant};
 use once_cell::sync::OnceCell;
 use tauri::{AppHandle, Emitter, Manager};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_CAPITAL, VK_CONTROL, VK_LMENU, VK_LCONTROL, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL,
     VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VIRTUAL_KEY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetForegroundWindow, GetMessageW, SetForegroundWindow,
-    SetWindowsHookExW, ShowWindow, TranslateMessage, UnhookWindowsHookEx, KBDLLHOOKSTRUCT,
-    LLKHF_INJECTED, MSLLHOOKSTRUCT, SW_HIDE, SW_SHOWNOACTIVATE, WH_KEYBOARD_LL, WH_MOUSE_LL,
-    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_SYSKEYDOWN, MSG,
+    CallNextHookEx, CallWindowProcW, DefWindowProcW, DispatchMessageW, EnumChildWindows,
+    GetAncestor, GetMessageW, GetWindowLongPtrW, IsChild, SetWindowLongPtrW, SetWindowPos,
+    SetWindowsHookExW, ShowWindow, TranslateMessage, UnhookWindowsHookEx, GA_ROOT, GWL_EXSTYLE,
+    GWLP_WNDPROC, HCBT_ACTIVATE, HCBT_SETFOCUS, HWND_TOPMOST, KBDLLHOOKSTRUCT, LLKHF_INJECTED,
+    MA_NOACTIVATE, MSLLHOOKSTRUCT, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+    WH_CBT, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
+    WM_MOUSEMOVE, WM_SYSKEYDOWN, WS_EX_NOACTIVATE, MSG,
 };
 
 use crate::capture;
@@ -30,7 +34,8 @@ static CURSOR_READY: AtomicBool = AtomicBool::new(false);
 static CAPTURE_BUSY: AtomicBool = AtomicBool::new(false);
 static LAST_KEY_MS: AtomicU64 = AtomicU64::new(0);
 static OVERLAY_HWND: AtomicIsize = AtomicIsize::new(0);
-static PRIOR_FOREGROUND: AtomicIsize = AtomicIsize::new(0);
+static OVERLAY_WNDPROC: AtomicIsize = AtomicIsize::new(0);
+static CBT_HOOK: AtomicIsize = AtomicIsize::new(0);
 const TYPE_QUIET_MS: u64 = 800;
 
 struct Inflight {
@@ -147,45 +152,121 @@ fn native_hwnd(win: &tauri::WebviewWindow) -> Option<HWND> {
 pub fn watch_overlay(win: &tauri::WebviewWindow) {
     if let Some(hwnd) = native_hwnd(win) {
         OVERLAY_HWND.store(hwnd.0 as isize, Ordering::Relaxed);
-    }
-    note_foreground();
-}
-
-pub fn restore_previous_foreground() {
-    let raw = PRIOR_FOREGROUND.load(Ordering::Relaxed);
-    if raw == 0 {
-        return;
-    }
-    unsafe {
-        let _ = SetForegroundWindow(HWND(raw as *mut core::ffi::c_void));
+        quiet_overlay(hwnd);
+        install_cbt_hook();
     }
 }
 
-fn note_foreground() {
-    let fg = unsafe { GetForegroundWindow() };
-    let raw = fg.0 as isize;
-    let ours = OVERLAY_HWND.load(Ordering::Relaxed);
-    if raw != 0 && raw != ours {
-        PRIOR_FOREGROUND.store(raw, Ordering::Relaxed);
-    }
-}
-
-/// Show the card without SW_SHOW, which activates the window and pulls the
-/// caret out of the input the user is typing in.
+/// Showing the card with SW_SHOW, or giving it back the previous window with
+/// SetForegroundWindow, both look like a click-outside to open menus.
 pub fn show_overlay_window(win: &tauri::WebviewWindow) {
     let Some(hwnd) = native_hwnd(win) else {
         let _ = win.show();
         return;
     };
     OVERLAY_HWND.store(hwnd.0 as isize, Ordering::Relaxed);
-    note_foreground();
     unsafe {
-        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-        let now = GetForegroundWindow();
-        if now == hwnd {
-            restore_previous_foreground();
+        let _ = SetWindowPos(
+            hwnd,
+            Some(HWND_TOPMOST),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+    }
+}
+
+fn quiet_overlay(hwnd: HWND) {
+    apply_noactivate(hwnd);
+    unsafe {
+        let _ = EnumChildWindows(Some(hwnd), Some(child_noactivate), LPARAM(0));
+    }
+    if OVERLAY_WNDPROC.load(Ordering::Relaxed) != 0 {
+        return;
+    }
+    unsafe {
+        let prev = SetWindowLongPtrW(
+            hwnd,
+            GWLP_WNDPROC,
+            overlay_wndproc as *const () as isize,
+        );
+        if prev != 0 {
+            OVERLAY_WNDPROC.store(prev, Ordering::Relaxed);
         }
     }
+}
+
+unsafe extern "system" fn child_noactivate(hwnd: HWND, _: LPARAM) -> windows::core::BOOL {
+    apply_noactivate(hwnd);
+    true.into()
+}
+
+fn apply_noactivate(hwnd: HWND) {
+    unsafe {
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let next = ex | WS_EX_NOACTIVATE.0 as isize;
+        if next != ex {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
+        }
+    }
+}
+
+unsafe extern "system" fn overlay_wndproc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_MOUSEACTIVATE {
+        return LRESULT(MA_NOACTIVATE as isize);
+    }
+    let orig = OVERLAY_WNDPROC.load(Ordering::Relaxed);
+    if orig == 0 {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+    let prev: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT =
+        std::mem::transmute(orig);
+    CallWindowProcW(Some(prev), hwnd, msg, wparam, lparam)
+}
+
+fn install_cbt_hook() {
+    if CBT_HOOK.load(Ordering::Relaxed) != 0 {
+        return;
+    }
+    unsafe {
+        match SetWindowsHookExW(WH_CBT, Some(cbt_proc), None, GetCurrentThreadId()) {
+            Ok(hook) => CBT_HOOK.store(hook.0 as isize, Ordering::Relaxed),
+            Err(err) => capture::hover_log(format!("焦点钩子安装失败: {err}")),
+        }
+    }
+}
+
+unsafe extern "system" fn cbt_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if cbt_blocks_overlay_focus(code) {
+        let hwnd = HWND(wparam.0 as *mut core::ffi::c_void);
+        if is_overlay_tree(hwnd) {
+            return LRESULT(1);
+        }
+    }
+    CallNextHookEx(None, code, wparam, lparam)
+}
+
+fn cbt_blocks_overlay_focus(code: i32) -> bool {
+    code == HCBT_ACTIVATE as i32 || code == HCBT_SETFOCUS as i32
+}
+
+fn is_overlay_tree(hwnd: HWND) -> bool {
+    let raw = OVERLAY_HWND.load(Ordering::Relaxed);
+    if raw == 0 || hwnd.0.is_null() {
+        return false;
+    }
+    let overlay = HWND(raw as *mut core::ffi::c_void);
+    if hwnd == overlay {
+        return true;
+    }
+    unsafe { IsChild(overlay, hwnd).as_bool() || GetAncestor(hwnd, GA_ROOT) == overlay }
 }
 
 fn hide_overlay_quiet(win: &tauri::WebviewWindow) {
@@ -777,7 +858,6 @@ fn run_capture_loop(app: AppHandle, state: Arc<AppState>, rx: mpsc::Receiver<Mou
             Err(RecvTimeoutError::Disconnected) => break,
         }
 
-        note_foreground();
         track.sync_live_pos();
         track.poll_capture(&app, &state);
         track.note_motion(&state);
@@ -837,9 +917,11 @@ pub fn emit_bubble(app: &AppHandle, payload: crate::types::BubblePayload) {
 #[cfg(test)]
 mod tests {
     use super::{
-        decide_leave, distance_outside_word, follow_or_hide, hit_under_pointer, is_modifier,
-        shifted, within_follow_range, within_typing_quiet, HitKind, LeaveAction, LeaveDecision,
+        cbt_blocks_overlay_focus, decide_leave, distance_outside_word, follow_or_hide,
+        hit_under_pointer, is_modifier, shifted, within_follow_range, within_typing_quiet, HitKind,
+        LeaveAction, LeaveDecision,
     };
+    use windows::Win32::UI::WindowsAndMessaging::{HCBT_ACTIVATE, HCBT_CREATEWND, HCBT_SETFOCUS};
     use crate::capture::WordBounds;
 
     fn word_box() -> WordBounds {
@@ -849,6 +931,13 @@ mod tests {
             right: 160,
             bottom: 118,
         }
+    }
+
+    #[test]
+    fn overlay_focus_hook_only_blocks_activate_and_setfocus() {
+        assert!(cbt_blocks_overlay_focus(HCBT_ACTIVATE as i32));
+        assert!(cbt_blocks_overlay_focus(HCBT_SETFOCUS as i32));
+        assert!(!cbt_blocks_overlay_focus(HCBT_CREATEWND as i32));
     }
 
     #[test]

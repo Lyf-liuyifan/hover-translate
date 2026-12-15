@@ -258,7 +258,6 @@ pub fn place_overlay(app: &AppHandle, state: &AppState) {
     let _ = win.set_size(tauri::PhysicalSize::new(width_px as u32, height_px as u32));
     let _ = win.set_position(PhysicalPosition::new(px, py));
     let _ = win.set_always_on_top(true);
-    let _ = win.unminimize();
     crate::hook::show_overlay_window(&win);
 }
 

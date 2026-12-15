@@ -822,6 +822,9 @@ pub(crate) fn nearby_popups(x: i32, y: i32) -> Vec<PopupRect> {
             LPARAM(&mut search as *mut PopupSearch as isize),
         );
     }
+    if let Some(flyout) = flyout_under_pointer(x, y) {
+        search.hits.push(flyout);
+    }
     search.hits.sort_by_key(|rect| {
         let cx = (rect.left + rect.right) / 2;
         let cy = (rect.top + rect.bottom) / 2;
@@ -902,6 +905,56 @@ fn note_popup(search: &mut PopupSearch, hwnd: windows::Win32::Foundation::HWND) 
         return;
     }
     search.hits.push(rect);
+}
+
+fn flyout_under_pointer(x: i32, y: i32) -> Option<PopupRect> {
+    let automation = automation()?;
+    let element = automation.element_from_point(Point::new(x, y)).ok()?;
+    let walker = automation.get_raw_view_walker().ok()?;
+    let mut current = element;
+    let mut found = None;
+    for _ in 0..10 {
+        if is_flyout_control(current.get_control_type().ok()) {
+            if let Some(bounds) = loose_bounds(&current) {
+                let width = bounds.right - bounds.left;
+                let height = bounds.bottom - bounds.top;
+                if flyout_shape(width, height) {
+                    found = Some(PopupRect {
+                        left: bounds.left,
+                        top: bounds.top,
+                        right: bounds.right,
+                        bottom: bounds.bottom,
+                    });
+                }
+            }
+        }
+        match walker.get_parent(&current) {
+            Ok(parent) => current = parent,
+            Err(_) => break,
+        }
+    }
+    found
+}
+
+fn is_flyout_control(kind: Option<ControlType>) -> bool {
+    matches!(
+        kind,
+        Some(
+            ControlType::Menu
+                | ControlType::MenuBar
+                | ControlType::MenuItem
+                | ControlType::List
+                | ControlType::ListItem
+                | ControlType::ComboBox
+                | ControlType::Tree
+                | ControlType::TreeItem
+                | ControlType::ToolBar
+        )
+    )
+}
+
+fn flyout_shape(width: i32, height: i32) -> bool {
+    (16..=720).contains(&width) && (12..=520).contains(&height)
 }
 
 fn popup_shape(class: &str, exstyle: isize, width: i32, height: i32) -> bool {
@@ -1268,6 +1321,18 @@ fn normalize_selection(raw: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::WordBounds;
+
+    #[test]
+    fn dropdown_sized_lists_count_as_flyouts() {
+        use uiautomation::types::ControlType;
+        assert!(super::flyout_shape(280, 180));
+        assert!(!super::flyout_shape(900, 80));
+        assert!(!super::flyout_shape(8, 40));
+        assert!(super::is_flyout_control(Some(ControlType::List)));
+        assert!(super::is_flyout_control(Some(ControlType::Menu)));
+        assert!(!super::is_flyout_control(Some(ControlType::Document)));
+        assert!(!super::is_flyout_control(Some(ControlType::Edit)));
+    }
 
     #[test]
     fn tooltip_class_counts_as_a_popup() {

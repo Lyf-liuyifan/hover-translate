@@ -101,14 +101,9 @@ pub fn run() {
             let state = AppState::new(&handle);
             if let Some(overlay) = app.get_webview_window("overlay") {
                 // Showing the card must not take the keyboard away from the
-                // input the user is typing in.
+                // input the user is typing in, or dismiss an open dropdown.
                 let _ = overlay.set_focusable(false);
                 hook::watch_overlay(&overlay);
-                overlay.on_window_event(|event| {
-                    if matches!(event, tauri::WindowEvent::Focused(true)) {
-                        hook::restore_previous_foreground();
-                    }
-                });
             }
             hook::start(handle.clone(), state.clone());
             app.manage(state);
